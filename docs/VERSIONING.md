@@ -4,6 +4,6 @@ Novolis.Physics uses the platform scheme **`SDKYEAR.APIBREAK.FEATURE`** (see [nu
 
 - Version intent: `build/version.json` in this repo (not `eng/`).
 - Stable line: `2026.1.0` at cutover.
-- Cross-repo dependencies: floating `2026.1.*` in `Directory.Packages.props`.
+- Cross-repo dependencies: floating `2027.0.*` in `Directory.Packages.props`.
 
 Public API is the types shipped in NuGet product packages under `src/Novolis.Physics.*` (excluding test-only assemblies).
