@@ -14,7 +14,7 @@ Projectile state, drag models, analytic queries, and terrain-aware trajectory ru
 dotnet add package Novolis.Physics.Ballistics
 ```
 
-**Prerequisites:** [.NET 10 SDK](https://dotnet.microsoft.com/download) (`net10.0`).
+**Prerequisites:** [.NET 11 SDK](https://dotnet.microsoft.com/download) (`net11.0`).
 
 ## Quick start
 

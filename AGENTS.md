@@ -4,7 +4,7 @@ Guidance for AI agents and contributors working in **novolis-physics**.
 
 ## What this repo is
 
-Multi-package **.NET 10** force-first physics library published as NuGet packages under the `Novolis.Physics.*` id prefix. Compute forces via `IForceModel`, integrate via `IIntegrator`, orchestrate via `SimulationPipeline`.
+Multi-package **.NET 11** force-first physics library published as NuGet packages under the `Novolis.Physics.*` id prefix. Compute forces via `IForceModel`, integrate via `IIntegrator`, orchestrate via `SimulationPipeline`.
 
 **Consumer entry point:** `Novolis.Physics` (meta package). Reference individual packages (`Novolis.Physics.Motion`, `Novolis.Physics.Orbits`, …) when you only need a subset.
 

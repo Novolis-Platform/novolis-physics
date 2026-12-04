@@ -14,7 +14,7 @@ Point-mass and patched-conic gravity models as `IForceModel` implementations.
 dotnet add package Novolis.Physics.Gravity
 ```
 
-**Prerequisites:** [.NET 10 SDK](https://dotnet.microsoft.com/download) (`net10.0`).
+**Prerequisites:** [.NET 11 SDK](https://dotnet.microsoft.com/download) (`net11.0`).
 
 ## Quick start
 

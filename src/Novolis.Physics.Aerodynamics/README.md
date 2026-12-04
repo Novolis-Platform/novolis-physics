@@ -14,7 +14,7 @@ Atmosphere density models and simple lift/drag forces for projectiles and rigid 
 dotnet add package Novolis.Physics.Aerodynamics
 ```
 
-**Prerequisites:** [.NET 10 SDK](https://dotnet.microsoft.com/download) (`net10.0`).
+**Prerequisites:** [.NET 11 SDK](https://dotnet.microsoft.com/download) (`net11.0`).
 
 ## Quick start
 

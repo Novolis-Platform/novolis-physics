@@ -24,7 +24,7 @@ isProject: false
 
 ## Context
 
-[Novolis.Physics](D:/novolis/novolis-physics) is a **force-first**, modular .NET 10 physics library shipped as 10 packable projects plus a meta-package. The stated model (from [README.md](D:/novolis/novolis-physics/README.md)) is: compute forces via `IForceModel`, integrate via `IIntegrator`, orchestrate via `SimulationPipeline`.
+[Novolis.Physics](D:/novolis/novolis-physics) is a **force-first**, modular .NET 11 physics library shipped as 10 packable projects plus a meta-package. The stated model (from [README.md](D:/novolis/novolis-physics/README.md)) is: compute forces via `IForceModel`, integrate via `IIntegrator`, orchestrate via `SimulationPipeline`.
 
 ```mermaid
 flowchart TB

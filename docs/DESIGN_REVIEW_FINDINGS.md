@@ -1,7 +1,7 @@
 # Novolis.Physics — Design Review Findings
 
 **Review date:** 2026-05-16  
-**Version reviewed:** 0.1.0-alpha (`net10.0`) — **remediation shipped in 0.2.0-alpha**  
+**Version reviewed:** 0.1.0-alpha (`net11.0`) — **remediation shipped in 0.2.0-alpha**  
 **Scope:** Full review per library design review plan (API stability, architecture, consumer ergonomics, correctness, performance spot-check)
 
 **Test run:** `dotnet run --project tests/Novolis.Physics.Unit -c Release` — **46/46 passed** (967 ms)

@@ -14,7 +14,7 @@ Core contracts for force-first physics: forces, integrators, rigid-body state, a
 dotnet add package Novolis.Physics.Abstractions
 ```
 
-**Prerequisites:** [.NET 10 SDK](https://dotnet.microsoft.com/download) (`net10.0`).
+**Prerequisites:** [.NET 11 SDK](https://dotnet.microsoft.com/download) (`net11.0`).
 
 ## Quick start
 
