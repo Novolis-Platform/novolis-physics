@@ -56,14 +56,7 @@ public static class ClothSheetPreset
         pinIndices.Clear();
         pinAnchors.Clear();
 
-        for (var row = 0; row < rows; row++)
-        {
-            for (var col = 0; col < columns; col++)
-            {
-                var position = origin + rightDir * (col * spacing) + downDir * (row * spacing);
-                spheres.Add(new SphereState(position, Vector3.Zero));
-            }
-        }
+        BuildParticleGrid(origin, rightDir, downDir, columns, rows, spacing, spheres);
 
         AddStructural(joints, spheres, columns, rows, options.StructuralStiffness);
 
@@ -86,16 +79,36 @@ public static class ClothSheetPreset
     {
         var count = System.Math.Min(pinIndices.Length, pinAnchors.Length);
         for (var i = 0; i < count; i++)
-        {
-            var index = pinIndices[i];
-            if ((uint)index >= (uint)spheres.Count)
-                continue;
+            ApplyPin(spheres, pinIndices[i], pinAnchors[i]);
+    }
 
-            var sphere = spheres[index];
-            sphere.Position = pinAnchors[i];
-            sphere.Velocity = Vector3.Zero;
-            sphere.IsSleeping = true;
-            spheres[index] = sphere;
+    private static void ApplyPin(IList<SphereState> spheres, int index, Vector3 anchor)
+    {
+        if ((uint)index >= (uint)spheres.Count)
+            return;
+
+        var sphere = spheres[index];
+        sphere.Position = anchor;
+        sphere.Velocity = Vector3.Zero;
+        sphere.IsSleeping = true;
+    }
+
+    private static void BuildParticleGrid(
+        Vector3 origin,
+        Vector3 rightDir,
+        Vector3 downDir,
+        int columns,
+        int rows,
+        float spacing,
+        IList<SphereState> spheres)
+    {
+        for (var row = 0; row < rows; row++)
+        {
+            for (var col = 0; col < columns; col++)
+            {
+                var position = origin + rightDir * (col * spacing) + downDir * (row * spacing);
+                spheres.Add(new SphereState(position, Vector3.Zero));
+            }
         }
     }
 
@@ -111,18 +124,7 @@ public static class ClothSheetPreset
         {
             for (var col = 0; col < columns - 1; col++)
             {
-                var i00 = Index(col, row, columns);
-                var i10 = Index(col + 1, row, columns);
-                var i01 = Index(col, row + 1, columns);
-                var i11 = Index(col + 1, row + 1, columns);
-
-                destination[write++] = i00;
-                destination[write++] = i01;
-                destination[write++] = i10;
-
-                destination[write++] = i10;
-                destination[write++] = i01;
-                destination[write++] = i11;
+                write = WriteCellTriangles(columns, col, row, destination, write);
             }
         }
 
@@ -139,6 +141,25 @@ public static class ClothSheetPreset
         var indices = new int[count];
         WriteTriangleIndices(columns, rows, indices);
         return indices;
+    }
+
+    private static int WriteCellTriangles(int columns, int col, int row, Span<int> destination, int write)
+    {
+        var i00 = Index(col, row, columns);
+        var i10 = Index(col + 1, row, columns);
+        var i01 = Index(col, row + 1, columns);
+        var i11 = Index(col + 1, row + 1, columns);
+
+        write = WriteTriangle(destination, write, i00, i01, i10);
+        return WriteTriangle(destination, write, i10, i01, i11);
+    }
+
+    private static int WriteTriangle(Span<int> destination, int write, int a, int b, int c)
+    {
+        destination[write++] = a;
+        destination[write++] = b;
+        destination[write++] = c;
+        return write;
     }
 
     private static void CollectPins(int columns, int rows, ClothPinMode mode, IList<int> pinIndices)

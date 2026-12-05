@@ -35,15 +35,9 @@ public static class AngularLimitSolver
         if ((uint)limit.ParentSphere >= (uint)spheres.Count || (uint)limit.ChildSphere >= (uint)spheres.Count)
             return 0;
 
-        var parent = spheres[limit.ParentSphere];
-        var child = spheres[limit.ChildSphere];
-        var delta = child.Position - parent.Position;
-        var lenSq = delta.LengthSquared();
-        if (lenSq < 1e-10f)
+        if (!TryGetSwingBone(spheres, limit, out var parent, out var child, out var bone, out var len))
             return 0;
 
-        var len = MathF.Sqrt(lenSq);
-        var bone = delta / len;
         var rest = ResolveSwingRest(limit, spheres);
         var maxRadians = MathF.Max(limit.MaxRadians, 0f);
         var cosMax = MathF.Cos(maxRadians);
@@ -66,32 +60,94 @@ public static class AngularLimitSolver
 
         var parent = spheres[limit.ParentSphere];
         var child = spheres[limit.ChildSphere];
+        if (!TryGetBoneAxis(parent, child, out var bone, out var len))
+            return 0;
+
+        if (!TryGetHingeClampedBone(bone, rest, axis, limit, out var clampedBone))
+            return 0;
+
+        return ApplyBoneCorrection(ref parent, ref child, clampedBone, len, limit.Stiffness, spheres, limit.ParentSphere, limit.ChildSphere);
+    }
+
+    private static bool TryGetSwingBone(
+        IList<SphereState> spheres,
+        SwingLimit limit,
+        out SphereState parent,
+        out SphereState child,
+        out Vector3 bone,
+        out float len)
+    {
+        parent = spheres[limit.ParentSphere];
+        child = spheres[limit.ChildSphere];
         var delta = child.Position - parent.Position;
         var lenSq = delta.LengthSquared();
         if (lenSq < 1e-10f)
-            return 0;
+        {
+            bone = default;
+            len = 0f;
+            return false;
+        }
 
-        var len = MathF.Sqrt(lenSq);
-        var bone = delta / len;
+        len = MathF.Sqrt(lenSq);
+        bone = delta / len;
+        return true;
+    }
+
+    private static bool TryGetBoneAxis(
+        SphereState parent,
+        SphereState child,
+        out Vector3 bone,
+        out float len)
+    {
+        var delta = child.Position - parent.Position;
+        var lenSq = delta.LengthSquared();
+        if (lenSq < 1e-10f)
+        {
+            bone = default;
+            len = 0f;
+            return false;
+        }
+
+        len = MathF.Sqrt(lenSq);
+        bone = delta / len;
+        return true;
+    }
+
+    private static bool TryGetHingeClampedBone(
+        Vector3 bone,
+        Vector3 rest,
+        Vector3 axis,
+        HingeLimit limit,
+        out Vector3 clampedBone)
+    {
         var restPlane = ProjectOnPlane(rest, axis);
         if (restPlane.LengthSquared() < 1e-10f)
-            return 0;
+        {
+            clampedBone = default;
+            return false;
+        }
 
         restPlane = Vector3.Normalize(restPlane);
-
-        var bonePlane = ProjectOnPlane(bone, axis);
-        if (bonePlane.LengthSquared() < 1e-10f)
-            bonePlane = restPlane;
-        else
-            bonePlane = Vector3.Normalize(bonePlane);
-
+        var bonePlane = NormalizeBonePlane(bone, axis, restPlane);
         var angle = SignedAngle(restPlane, bonePlane, axis);
         var clamped = System.Math.Clamp(angle, limit.MinRadians, limit.MaxRadians);
         if (MathF.Abs(angle - clamped) < 1e-5f)
-            return 0;
+        {
+            clampedBone = default;
+            return false;
+        }
 
-        var clampedBone = RotateAroundAxis(restPlane, axis, clamped);
-        return ApplyBoneCorrection(ref parent, ref child, clampedBone, len, limit.Stiffness, spheres, limit.ParentSphere, limit.ChildSphere);
+        clampedBone = RotateAroundAxis(restPlane, axis, clamped);
+        return true;
+    }
+
+    private static Vector3 NormalizeBonePlane(Vector3 bone, Vector3 axis, Vector3 restPlane)
+    {
+        var bonePlane = ProjectOnPlane(bone, axis);
+        if (bonePlane.LengthSquared() < 1e-10f)
+            return restPlane;
+
+        return Vector3.Normalize(bonePlane);
     }
 
     private static Vector3 ResolveSwingRest(SwingLimit limit, IList<SphereState> spheres)
@@ -119,33 +175,46 @@ public static class AngularLimitSolver
         out Vector3 axis,
         out Vector3 rest)
     {
+        ResolveHingeAxisRestVectors(limit, spheres, out axis, out rest);
+        return NormalizeHingeAxisRest(ref axis, ref rest);
+    }
+
+    private static void ResolveHingeAxisRestVectors(
+        HingeLimit limit,
+        IList<SphereState> spheres,
+        out Vector3 axis,
+        out Vector3 rest)
+    {
         if (limit.FrameReferenceSphere < 0)
         {
             axis = limit.HingeAxis;
             rest = limit.RestDirection;
-        }
-        else
-        {
-            if ((uint)limit.FrameReferenceSphere >= (uint)spheres.Count)
-            {
-                axis = limit.HingeAxis;
-                rest = limit.RestDirection;
-            }
-            else if (!BoneFrame.TryCreate(
-                         spheres[limit.ParentSphere].Position,
-                         spheres[limit.FrameReferenceSphere].Position,
-                         out var frame))
-            {
-                axis = limit.HingeAxis;
-                rest = limit.RestDirection;
-            }
-            else
-            {
-                axis = frame.LocalToWorld(limit.HingeAxisLocal);
-                rest = frame.LocalToWorld(limit.RestDirectionLocal);
-            }
+            return;
         }
 
+        if ((uint)limit.FrameReferenceSphere >= (uint)spheres.Count)
+        {
+            axis = limit.HingeAxis;
+            rest = limit.RestDirection;
+            return;
+        }
+
+        if (!BoneFrame.TryCreate(
+                spheres[limit.ParentSphere].Position,
+                spheres[limit.FrameReferenceSphere].Position,
+                out var frame))
+        {
+            axis = limit.HingeAxis;
+            rest = limit.RestDirection;
+            return;
+        }
+
+        axis = frame.LocalToWorld(limit.HingeAxisLocal);
+        rest = frame.LocalToWorld(limit.RestDirectionLocal);
+    }
+
+    private static bool NormalizeHingeAxisRest(ref Vector3 axis, ref Vector3 rest)
+    {
         var axisLenSq = axis.LengthSquared();
         if (axisLenSq < 1e-10f)
         {
@@ -180,13 +249,30 @@ public static class AngularLimitSolver
         if (w <= 0f)
             return 0;
 
-        var targetChild = parent.Position + targetBone * length;
-        var correction = (targetChild - child.Position) * w;
+        var correction = (parent.Position + targetBone * length - child.Position) * w;
+        ApplyBonePositionDelta(ref parent, ref child, correction);
+        WriteBoneStates(spheres, parentIndex, childIndex, parent, child);
+        return 1;
+    }
+
+    private static void ApplyBonePositionDelta(ref SphereState parent, ref SphereState child, Vector3 correction)
+    {
         child.Position += correction;
+        ShiftParentBone(ref parent, correction);
+    }
+
+    private static void ShiftParentBone(ref SphereState parent, Vector3 correction) =>
         parent.Position -= correction * 0.35f;
+
+    private static void WriteBoneStates(
+        IList<SphereState> spheres,
+        int parentIndex,
+        int childIndex,
+        SphereState parent,
+        SphereState child)
+    {
         spheres[parentIndex] = parent;
         spheres[childIndex] = child;
-        return 1;
     }
 
     private static Vector3 ClampToCone(Vector3 bone, Vector3 rest, float cosMax)

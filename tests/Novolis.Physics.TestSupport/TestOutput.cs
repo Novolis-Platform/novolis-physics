@@ -9,7 +9,7 @@ namespace Novolis.Physics.TestSupport;
 /// Use <see cref="NotInParallelKey"/> with TUnit <c>[NotInParallel(...)]</c> when multiple fixtures share one trace scope
 /// and should not print concurrently. Optionally pass <see cref="SharedConsoleLock"/> so all instances serialize on one lock.
 /// </remarks>
-public sealed partial class TestOutput
+public sealed class TestOutput
 {
     /// <summary>Shared lock for cross-fixture serialized console output.</summary>
     public static object SharedConsoleLock { get; } = new();
@@ -114,27 +114,35 @@ public sealed partial class TestOutput
     /// </summary>
     /// <param name="cells">Height = <see cref="Array.GetLength"/>(0), width = GetLength(1).</param>
     /// <param name="caption">Optional single line printed before the grid (still scoped with <c>_prefix</c>).</param>
+    public void Table<T>(IEnumerable<T> rows, TableOptions? options = null, string? caption = null) =>
+        Table(rows, options, caption, columnPropertyOrder: null);
+
+    public void Table<T>(
+        IEnumerable<T> rows,
+        TableOptions? options,
+        string? caption,
+        IReadOnlyList<string>? columnPropertyOrder)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        lock (_gate)
+            TestOutputTableRenderer.Render(_prefix, rows, options ?? new TableOptions(), caption, columnPropertyOrder, Console.WriteLine);
+    }
+
     public void AsciiGrid(char[,] cells, string? caption = null)
     {
         ArgumentNullException.ThrowIfNull(cells);
         lock (_gate)
-        {
-            if (caption is not null)
-                Console.WriteLine($"{_prefix} {caption}");
-
-            var rowCount = cells.GetLength(0);
-            var colCount = cells.GetLength(1);
-            if (colCount == 0)
-                return;
-
-            Span<char> line = colCount <= 512 ? stackalloc char[colCount] : new char[colCount];
-            for (var r = 0; r < rowCount; r++)
-            {
-                for (var c = 0; c < colCount; c++)
-                    line[c] = cells[r, c];
-                Console.WriteLine($"{_prefix} {new string(line)}");
-            }
-        }
+            TestOutputAsciiGridRenderer.RenderCharRows(
+                _prefix,
+                caption,
+                cells.GetLength(0),
+                cells.GetLength(1),
+                (line, r) =>
+                {
+                    for (var c = 0; c < cells.GetLength(1); c++)
+                        line[c] = cells[r, c];
+                },
+                Console.WriteLine);
     }
 
     /// <summary>
@@ -145,27 +153,10 @@ public sealed partial class TestOutput
     public void AsciiGrid(int[,] paletteIndices, ReadOnlySpan<char> palette, char fallback = '?', string? caption = null)
     {
         ArgumentNullException.ThrowIfNull(paletteIndices);
+        if (palette.Length == 0)
+            return;
+
         lock (_gate)
-        {
-            if (caption is not null)
-                Console.WriteLine($"{_prefix} {caption}");
-
-            var rowCount = paletteIndices.GetLength(0);
-            var colCount = paletteIndices.GetLength(1);
-            if (colCount == 0 || palette.Length == 0)
-                return;
-
-            Span<char> line = colCount <= 512 ? stackalloc char[colCount] : new char[colCount];
-            for (var r = 0; r < rowCount; r++)
-            {
-                for (var c = 0; c < colCount; c++)
-                {
-                    var i = paletteIndices[r, c];
-                    line[c] = (uint)i < (uint)palette.Length ? palette[i] : fallback;
-                }
-
-                Console.WriteLine($"{_prefix} {new string(line)}");
-            }
-        }
+            TestOutputAsciiGridRenderer.RenderPaletteRows(_prefix, caption, paletteIndices, palette, fallback, Console.WriteLine);
     }
 }

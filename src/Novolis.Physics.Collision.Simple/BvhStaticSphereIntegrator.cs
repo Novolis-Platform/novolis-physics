@@ -57,9 +57,7 @@ public static class BvhStaticSphereIntegrator
         var grazingStuck = 0;
         while (dtRem > 1e-14 && reflections < maxReflectionsPerStep)
         {
-            var displacement = velocityMps.Multiply(dtRem);
-            var len = displacement.Length();
-            if (len < 1e-30)
+            if (TryAdvanceFreeMotion(ref centerM, velocityMps, dtRem, out var displacement, out var len))
                 break;
 
             var sphere = new Sphere(centerM, (float)radiusM);
@@ -72,27 +70,66 @@ public static class BvhStaticSphereIntegrator
             var frac = hit.Distance / len;
             if (frac <= 1e-12)
             {
-                if (++grazingStuck > 32)
-                {
-                    centerM += displacement.Multiply(1e-8);
-                    break;
-                }
-
-                centerM = hit.Point + hit.Normal.Multiply(surfaceEpsilon);
-                velocityMps = SphereContactKinematics.ReflectWithRestitution(velocityMps, hit.Normal, normalRestitution);
-                reflections++;
+                reflections += ResolveGrazingHit(
+                    ref centerM,
+                    ref velocityMps,
+                    ref grazingStuck,
+                    displacement,
+                    hit,
+                    surfaceEpsilon,
+                    normalRestitution);
                 continue;
             }
 
             grazingStuck = 0;
-
             dtRem *= 1.0 - frac;
-            centerM = hit.Point + hit.Normal.Multiply(surfaceEpsilon);
-            velocityMps = SphereContactKinematics.ReflectWithRestitution(velocityMps, hit.Normal, normalRestitution);
+            ApplyContactReflection(ref centerM, ref velocityMps, hit, surfaceEpsilon, normalRestitution);
             reflections++;
         }
 
         return reflections;
+    }
+
+    private static bool TryAdvanceFreeMotion(
+        ref Vector3 centerM,
+        Vector3 velocityMps,
+        double dtRem,
+        out Vector3 displacement,
+        out double len)
+    {
+        displacement = velocityMps.Multiply(dtRem);
+        len = displacement.Length();
+        return len < 1e-30;
+    }
+
+    private static int ResolveGrazingHit(
+        ref Vector3 centerM,
+        ref Vector3 velocityMps,
+        ref int grazingStuck,
+        Vector3 displacement,
+        in HitInfo hit,
+        double surfaceEpsilon,
+        double normalRestitution)
+    {
+        if (++grazingStuck > 32)
+        {
+            centerM += displacement.Multiply(1e-8);
+            return 0;
+        }
+
+        ApplyContactReflection(ref centerM, ref velocityMps, hit, surfaceEpsilon, normalRestitution);
+        return 1;
+    }
+
+    private static void ApplyContactReflection(
+        ref Vector3 centerM,
+        ref Vector3 velocityMps,
+        in HitInfo hit,
+        double surfaceEpsilon,
+        double normalRestitution)
+    {
+        centerM = hit.Point + hit.Normal.Multiply(surfaceEpsilon);
+        velocityMps = SphereContactKinematics.ReflectWithRestitution(velocityMps, hit.Normal, normalRestitution);
     }
 
     /// <summary>Same as the <c>double dtSeconds</c> overload using <paramref name="dt"/>.<see cref="TimeSpan.TotalSeconds"/>.</summary>

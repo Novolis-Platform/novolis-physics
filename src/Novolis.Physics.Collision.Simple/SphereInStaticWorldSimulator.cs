@@ -42,9 +42,27 @@ public sealed class SphereInStaticWorldSimulator
         var impulseIterations = SolveIterationsForCount(spheres.Count);
         stats.PhysicsSubSteps = subSteps;
 
+        var integrationCounts = IntegrateAndCountSpheres(staticWorld, spheres, deltaSeconds, opts, radius, subSteps, ref stats);
+        stats.ActiveCount = integrationCounts.Active;
+        stats.SleepingCount = integrationCounts.Sleeping;
+
+        TryResolveSphereContacts(spheres, integrationCounts.Active, impulseIterations, radius, gridCell, opts.SphereRestitution, ref stats);
+        stats.ClampedCount = ClampAllSpheres(spheres, interior, opts);
+
+        LastStats = stats;
+    }
+
+    private (int Active, int Sleeping) IntegrateAndCountSpheres(
+        BvhStaticWorld staticWorld,
+        IList<SphereState> spheres,
+        float deltaSeconds,
+        SphereInStaticWorldOptions opts,
+        float radius,
+        int subSteps,
+        ref SphereSimulationStats stats)
+    {
         var activeCount = 0;
         var sleepingCount = 0;
-
         foreach (var sphere in spheres)
         {
             UpdateSleeping(sphere, opts);
@@ -54,62 +72,109 @@ public sealed class SphereInStaticWorldSimulator
                 continue;
             }
 
-            activeCount++;
-            var pos = sphere.Position;
-            var vel = sphere.Velocity;
-            stats.IntegratorReflections += BvhStaticSphereIntegrator.AdvanceWithUniformAccelerationAndLinearDrag(
+            IntegrateAwakeSphere(
                 staticWorld,
-                ref pos,
-                ref vel,
-                radius,
+                sphere,
                 deltaSeconds,
-                opts.Gravity,
-                opts.LinearDragPerSecond,
-                substepsPerStep: subSteps,
-                normalRestitution: opts.StaticRestitution);
-            sphere.Position = pos;
-            sphere.Velocity = vel;
-            ApplyGroundFriction(sphere, deltaSeconds, opts);
-            UpdateSleeping(sphere, opts);
-            if (sphere.IsSleeping)
-            {
-                sleepingCount++;
-                activeCount--;
-            }
+                opts,
+                radius,
+                subSteps,
+                ref stats,
+                ref activeCount,
+                ref sleepingCount);
         }
 
-        stats.ActiveCount = activeCount;
-        stats.SleepingCount = sleepingCount;
+        return (activeCount, sleepingCount);
+    }
 
-        if (spheres.Count > 1)
+    private static void IntegrateAwakeSphere(
+        BvhStaticWorld staticWorld,
+        SphereState sphere,
+        float deltaSeconds,
+        SphereInStaticWorldOptions opts,
+        float radius,
+        int subSteps,
+        ref SphereSimulationStats stats,
+        ref int activeCount,
+        ref int sleepingCount)
+    {
+        activeCount++;
+        stats.IntegratorReflections += RunSphereIntegrator(staticWorld, sphere, deltaSeconds, opts, radius, subSteps);
+        ApplyGroundFriction(sphere, deltaSeconds, opts);
+        UpdateSleeping(sphere, opts);
+        if (!sphere.IsSleeping)
+            return;
+
+        sleepingCount++;
+        activeCount--;
+    }
+
+    private static int RunSphereIntegrator(
+        BvhStaticWorld staticWorld,
+        SphereState sphere,
+        float deltaSeconds,
+        SphereInStaticWorldOptions opts,
+        float radius,
+        int subSteps)
+    {
+        var pos = sphere.Position;
+        var vel = sphere.Velocity;
+        var reflections = BvhStaticSphereIntegrator.AdvanceWithUniformAccelerationAndLinearDrag(
+            staticWorld,
+            ref pos,
+            ref vel,
+            radius,
+            deltaSeconds,
+            opts.Gravity,
+            opts.LinearDragPerSecond,
+            substepsPerStep: subSteps,
+            normalRestitution: opts.StaticRestitution);
+        ApplySphereMotion(sphere, pos, vel);
+        return reflections;
+    }
+
+    private static void ApplySphereMotion(SphereState sphere, Vector3 pos, Vector3 vel)
+    {
+        sphere.Position = pos;
+        sphere.Velocity = vel;
+    }
+
+    private void TryResolveSphereContacts(
+        IList<SphereState> spheres,
+        int activeCount,
+        int impulseIterations,
+        float radius,
+        float gridCell,
+        float restitution,
+        ref SphereSimulationStats stats)
+    {
+        if (spheres.Count <= 1)
+            return;
+
+        if (activeCount == 0 && _pileSettled)
         {
-            if (activeCount == 0 && _pileSettled)
-            {
-                stats.SphereContactSkipped = true;
-            }
-            else
-            {
-                ResolveSphereOverlaps(
-                    spheres,
-                    activeCount,
-                    impulseIterations,
-                    radius,
-                    gridCell,
-                    opts.SphereRestitution,
-                    ref stats);
-            }
+            stats.SphereContactSkipped = true;
+            return;
         }
 
-        stats.ClampedCount = 0;
+        ResolveSphereOverlaps(spheres, activeCount, impulseIterations, radius, gridCell, restitution, ref stats);
+    }
+
+    private static int ClampAllSpheres(
+        IList<SphereState> spheres,
+        InteriorClampVolume interior,
+        SphereInStaticWorldOptions opts)
+    {
+        var clampedCount = 0;
         foreach (var sphere in spheres)
         {
             if (ClampToInterior(sphere, interior, opts.MaxSpeedMps))
-                stats.ClampedCount++;
+                clampedCount++;
             ClampVelocity(sphere, opts.MaxSpeedMps);
             UpdateSleeping(sphere, opts);
         }
 
-        LastStats = stats;
+        return clampedCount;
     }
 
     /// <summary>Depenetrates a slice of newly spawned spheres against the interior volume.</summary>
@@ -120,38 +185,73 @@ public sealed class SphereInStaticWorldSimulator
         InteriorClampVolume interior)
     {
         var count = endIndex - startIndex;
-        var iterations = count switch
+        var iterations = DepenetrateIterationsForSpawnCount(count);
+        var radius = Options.Radius;
+        RunSpawnDepenetrationPasses(spheres, startIndex, endIndex, iterations, radius);
+        FinalizeSpawnedSpheres(spheres, startIndex, endIndex, interior);
+    }
+
+    private static int DepenetrateIterationsForSpawnCount(int count) =>
+        count switch
         {
             > 50 => 12,
             > 10 => 8,
             _ => 6,
         };
-        var radius = Options.Radius;
 
+    private static void RunSpawnDepenetrationPasses(
+        IList<SphereState> spheres,
+        int startIndex,
+        int endIndex,
+        int iterations,
+        float radius)
+    {
         for (var iter = 0; iter < iterations; iter++)
         {
             for (var i = startIndex; i < endIndex; i++)
             {
-                for (var j = i + 1; j < endIndex; j++)
-                {
-                    var a = spheres[i].Position;
-                    var b = spheres[j].Position;
-                    SphereOverlapResolution.Separate(ref a, ref b, radius);
-                    spheres[i].Position = a;
-                    spheres[j].Position = b;
-                }
-
-                for (var j = 0; j < startIndex; j++)
-                {
-                    var a = spheres[i].Position;
-                    var b = spheres[j].Position;
-                    SphereOverlapResolution.Separate(ref a, ref b, radius);
-                    spheres[i].Position = a;
-                    spheres[j].Position = b;
-                }
+                SeparateSpawnedWithPeers(spheres, i, startIndex, endIndex, radius);
+                SeparateSpawnedWithExisting(spheres, i, startIndex, radius);
             }
         }
+    }
 
+    private static void SeparateSpawnedWithPeers(
+        IList<SphereState> spheres,
+        int i,
+        int startIndex,
+        int endIndex,
+        float radius)
+    {
+        for (var j = i + 1; j < endIndex; j++)
+            ApplyPairSeparation(spheres, i, j, radius);
+    }
+
+    private static void SeparateSpawnedWithExisting(
+        IList<SphereState> spheres,
+        int i,
+        int startIndex,
+        float radius)
+    {
+        for (var j = 0; j < startIndex; j++)
+            ApplyPairSeparation(spheres, i, j, radius);
+    }
+
+    private static void ApplyPairSeparation(IList<SphereState> spheres, int i, int j, float radius)
+    {
+        var a = spheres[i].Position;
+        var b = spheres[j].Position;
+        SphereOverlapResolution.Separate(ref a, ref b, radius);
+        spheres[i].Position = a;
+        spheres[j].Position = b;
+    }
+
+    private void FinalizeSpawnedSpheres(
+        IList<SphereState> spheres,
+        int startIndex,
+        int endIndex,
+        InteriorClampVolume interior)
+    {
         var maxSpeed = Options.MaxSpeedMps;
         for (var i = startIndex; i < endIndex; i++)
         {
@@ -175,35 +275,55 @@ public sealed class SphereInStaticWorldSimulator
         stats.SphereContactIterations = positionIters + impulseIters;
 
         _soa.SyncFrom(spheres);
-        var frameContacts = 0;
-
-        for (var iter = 0; iter < positionIters; iter++)
-        {
-            var r = _contactSolver.Resolve(_soa, radius, gridCell, restitution, applyImpulses: false, awakePairsOnly: false);
-            stats.SpherePairChecks += r.PairChecks;
-            frameContacts += r.Contacts;
-        }
-
-        for (var iter = 0; iter < impulseIters; iter++)
-        {
-            var r = _contactSolver.Resolve(_soa, radius, gridCell, restitution, applyImpulses: true, awakePairsOnly: true);
-            stats.SpherePairChecks += r.PairChecks;
-            frameContacts += r.Contacts;
-        }
-
+        var frameContacts = RunContactSolverPasses(positionIters, impulseIters, radius, gridCell, restitution, ref stats);
         stats.SphereContacts = frameContacts;
         _soa.SyncTo(spheres);
+        UpdatePileSettled(allSleeping, frameContacts);
+        ClampVelocitiesAfterImpulses(spheres, impulseIters);
+    }
 
+    private int RunContactSolverPasses(
+        int positionIters,
+        int impulseIters,
+        float radius,
+        float gridCell,
+        float restitution,
+        ref SphereSimulationStats stats)
+    {
+        var frameContacts = 0;
+        for (var iter = 0; iter < positionIters; iter++)
+            frameContacts += RunContactPass(radius, gridCell, restitution, applyImpulses: false, awakePairsOnly: false, ref stats);
+
+        for (var iter = 0; iter < impulseIters; iter++)
+            frameContacts += RunContactPass(radius, gridCell, restitution, applyImpulses: true, awakePairsOnly: true, ref stats);
+
+        return frameContacts;
+    }
+
+    private int RunContactPass(
+        float radius,
+        float gridCell,
+        float restitution,
+        bool applyImpulses,
+        bool awakePairsOnly,
+        ref SphereSimulationStats stats)
+    {
+        var r = _contactSolver.Resolve(_soa, radius, gridCell, restitution, applyImpulses, awakePairsOnly);
+        stats.SpherePairChecks += r.PairChecks;
+        return r.Contacts;
+    }
+
+    private void UpdatePileSettled(bool allSleeping, int frameContacts) =>
         _pileSettled = allSleeping && frameContacts == 0;
-        if (!allSleeping)
-            _pileSettled = false;
 
-        if (impulseIters > 0)
-        {
-            var maxSpeed = Options.MaxSpeedMps;
-            foreach (var sphere in spheres)
-                ClampVelocity(sphere, maxSpeed);
-        }
+    private void ClampVelocitiesAfterImpulses(IList<SphereState> spheres, int impulseIters)
+    {
+        if (impulseIters <= 0)
+            return;
+
+        var maxSpeed = Options.MaxSpeedMps;
+        foreach (var sphere in spheres)
+            ClampVelocity(sphere, maxSpeed);
     }
 
     private static void UpdateSleeping(SphereState sphere, SphereInStaticWorldOptions opts) =>
@@ -216,16 +336,32 @@ public sealed class SphereInStaticWorldSimulator
         if (!sphere.IsGrounded)
             return;
 
+        SnapToFloor(sphere, floorContactY);
+        ApplyHorizontalGroundFriction(sphere, deltaSeconds, opts);
+        ClampGroundedVerticalVelocity(sphere);
+    }
+
+    private static void SnapToFloor(SphereState sphere, float floorContactY)
+    {
         if (sphere.Position.Y < floorContactY)
             sphere.Position = new Vector3(sphere.Position.X, floorContactY, sphere.Position.Z);
+    }
 
+    private static void ApplyHorizontalGroundFriction(
+        SphereState sphere,
+        float deltaSeconds,
+        SphereInStaticWorldOptions opts)
+    {
         var horizontalSpeed = MathF.Sqrt(sphere.Velocity.X * sphere.Velocity.X + sphere.Velocity.Z * sphere.Velocity.Z);
-        if (horizontalSpeed > 1e-5f)
-        {
-            var scale = MathF.Max(0f, 1f - (float)(opts.GroundFrictionPerSecond * deltaSeconds));
-            sphere.Velocity = new Vector3(sphere.Velocity.X * scale, sphere.Velocity.Y, sphere.Velocity.Z * scale);
-        }
+        if (horizontalSpeed <= 1e-5f)
+            return;
 
+        var scale = MathF.Max(0f, 1f - (float)(opts.GroundFrictionPerSecond * deltaSeconds));
+        sphere.Velocity = new Vector3(sphere.Velocity.X * scale, sphere.Velocity.Y, sphere.Velocity.Z * scale);
+    }
+
+    private static void ClampGroundedVerticalVelocity(SphereState sphere)
+    {
         if (MathF.Abs(sphere.Velocity.Y) < 0.6f)
             sphere.Velocity = new Vector3(sphere.Velocity.X, MathF.Min(sphere.Velocity.Y, 0f), sphere.Velocity.Z);
     }

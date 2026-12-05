@@ -87,17 +87,32 @@ public sealed class ConstrainedSphereSimulator
         ReadOnlySpan<SwingLimit> swingLimits,
         ReadOnlySpan<HingeLimit> hingeLimits)
     {
+        var radius = Options.Radius;
+        var skipPairs = _skipCollisionPairs;
+        var preConstraints = RunConstraintPasses(spheres, swingLimits, hingeLimits, radius, skipPairs);
+        _sphereSimulator.Step(staticWorld, spheres, interior, deltaSeconds);
+        var postConstraints = RunConstraintPasses(spheres, swingLimits, hingeLimits, radius, skipPairs);
+
+        LastStats = _sphereSimulator.LastStats;
+        LastJointCorrections = preConstraints.Joints + postConstraints.Joints;
+        LastAngularCorrections = preConstraints.Angular + postConstraints.Angular;
+        LastInternalCollisionFixes = preConstraints.Collision + postConstraints.Collision;
+    }
+
+    private (int Joints, int Angular, int Collision) RunConstraintPasses(
+        IList<SphereState> spheres,
+        ReadOnlySpan<SwingLimit> swingLimits,
+        ReadOnlySpan<HingeLimit> hingeLimits,
+        float radius,
+        ReadOnlySpan<(int A, int B)> skipPairs)
+    {
         var jointCorrections = 0;
         var angularCorrections = 0;
         var collisionFixes = 0;
-        var radius = Options.Radius;
-        var skipPairs = _skipCollisionPairs;
-
         for (var pass = 0; pass < ConstraintPasses; pass++)
         {
             jointCorrections += SolveJoints(spheres);
-            if (swingLimits.Length > 0 || hingeLimits.Length > 0)
-                angularCorrections += AngularLimitSolver.Solve(swingLimits, hingeLimits, spheres, AngularIterations);
+            angularCorrections += SolveAngularLimitsIfAny(swingLimits, hingeLimits, spheres);
             collisionFixes += RagdollBodyCollision.ResolveOverlaps(
                 spheres,
                 radius,
@@ -106,25 +121,18 @@ public sealed class ConstrainedSphereSimulator
                 skipPairs);
         }
 
-        _sphereSimulator.Step(staticWorld, spheres, interior, deltaSeconds);
+        return (jointCorrections, angularCorrections, collisionFixes);
+    }
 
-        for (var pass = 0; pass < ConstraintPasses; pass++)
-        {
-            jointCorrections += SolveJoints(spheres);
-            if (swingLimits.Length > 0 || hingeLimits.Length > 0)
-                angularCorrections += AngularLimitSolver.Solve(swingLimits, hingeLimits, spheres, AngularIterations);
-            collisionFixes += RagdollBodyCollision.ResolveOverlaps(
-                spheres,
-                radius,
-                InternalCollisionIterations,
-                separationScale: 1.02f,
-                skipPairs);
-        }
+    private int SolveAngularLimitsIfAny(
+        ReadOnlySpan<SwingLimit> swingLimits,
+        ReadOnlySpan<HingeLimit> hingeLimits,
+        IList<SphereState> spheres)
+    {
+        if (swingLimits.Length == 0 && hingeLimits.Length == 0)
+            return 0;
 
-        LastStats = _sphereSimulator.LastStats;
-        LastJointCorrections = jointCorrections;
-        LastAngularCorrections = angularCorrections;
-        LastInternalCollisionFixes = collisionFixes;
+        return AngularLimitSolver.Solve(swingLimits, hingeLimits, spheres, AngularIterations);
     }
 
     private int SolveJoints(IList<SphereState> spheres)

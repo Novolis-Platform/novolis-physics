@@ -1,114 +1,122 @@
-﻿using Novolis.Physics.TestSupport;
 using System.Globalization;
 using System.Reflection;
 using System.Text;
 
 namespace Novolis.Physics.TestSupport;
 
-public sealed partial class TestOutput
+internal static class TestOutputTableRenderer
 {
-    /// <summary>
-    /// Renders a fixed-width pipe table from <paramref name="rows"/> using public instance properties on <typeparamref name="T"/>
-    /// (works well for <c>record</c> types). Cell text is flattened, pipe characters neutralized, then truncated to <see cref="TableOptions.MaxCellWidth"/>.
-    /// Property order follows metadata token order on the declared type unless <paramref name="columnPropertyOrder"/> is set.
-    /// </summary>
-    public void Table<T>(IEnumerable<T> rows, TableOptions? options = null, string? caption = null) =>
-        TableCore(rows, options ?? new TableOptions(), caption, columnPropertyOrder: null);
-
-    /// <summary>
-    /// Same as <see cref="Table{T}(IEnumerable{T}, TableOptions?, string?)"/> but columns follow <paramref name="columnPropertyOrder"/> (property names on <typeparamref name="T"/>).
-    /// </summary>
-    public void Table<T>(
-        IEnumerable<T> rows,
-        TableOptions? options,
-        string? caption,
-        IReadOnlyList<string> columnPropertyOrder) =>
-        TableCore(rows, options ?? new TableOptions(), caption, columnPropertyOrder);
-
-    private void TableCore<T>(
+    public static void Render<T>(
+        string prefix,
         IEnumerable<T> rows,
         TableOptions opt,
         string? caption,
-        IReadOnlyList<string>? columnPropertyOrder)
+        IReadOnlyList<string>? columnPropertyOrder,
+        Action<string> writeLine)
     {
-        ArgumentNullException.ThrowIfNull(rows);
+        if (caption is not null)
+            writeLine($"{prefix} {caption}");
 
-        lock (_gate)
+        var rowList = CollectRows(rows, opt, out var truncated);
+        if (rowList.Count == 0)
         {
-            if (caption is not null)
-                Console.WriteLine($"{_prefix} {caption}");
-
-            var rowList = new List<T>(global::System.Math.Min(opt.MaxRows, 64));
-            var truncated = false;
-            foreach (var row in rows)
-            {
-                if (row is null)
-                    throw new ArgumentException("Row collection contains a null reference.", nameof(rows));
-
-                if (rowList.Count >= opt.MaxRows)
-                {
-                    truncated = true;
-                    break;
-                }
-
-                rowList.Add(row);
-            }
-
-            if (rowList.Count == 0)
-            {
-                Console.WriteLine($"{_prefix} (table: no rows)");
-                return;
-            }
-
-            var props = ResolveProperties(typeof(T), columnPropertyOrder);
-            if (props.Length == 0)
-                throw new InvalidOperationException($"Type {typeof(T).Name} has no public instance properties to use as columns.");
-
-            var headers = props.Select(p => NormalizeHeader(p.Name)).ToArray();
-            var formatted = new string[rowList.Count][];
-            for (var i = 0; i < rowList.Count; i++)
-            {
-                formatted[i] = new string[props.Length];
-                for (var j = 0; j < props.Length; j++)
-                {
-                    var raw = FormatCellValue(props[j].GetValue(rowList[i]));
-                    formatted[i][j] = PrepareCellText(raw, opt);
-                }
-            }
-
-            var colWidths = new int[props.Length];
-            for (var j = 0; j < props.Length; j++)
-            {
-                var w = global::System.Math.Max(opt.MinCellWidth, global::System.Math.Min(opt.MaxCellWidth, headers[j].Length));
-                for (var i = 0; i < formatted.Length; i++)
-                    w = global::System.Math.Max(w, global::System.Math.Min(opt.MaxCellWidth, formatted[i][j].Length));
-                colWidths[j] = global::System.Math.Min(opt.MaxCellWidth, global::System.Math.Max(opt.MinCellWidth, w));
-            }
-
-            for (var i = 0; i < formatted.Length; i++)
-            {
-                for (var j = 0; j < props.Length; j++)
-                    formatted[i][j] = TruncateCell(formatted[i][j], colWidths[j], opt.Ellipsis);
-            }
-
-            var headerCells = new string[props.Length];
-            for (var j = 0; j < props.Length; j++)
-                headerCells[j] = TruncateCell(headers[j], colWidths[j], opt.Ellipsis);
-
-            var rightNumeric = opt.RightAlignNumericColumns ? ComputeNumericColumns(formatted) : null;
-
-            WriteTableLine(BuildHorizontalRule(colWidths));
-            WriteTableLine(BuildDataRow(headerCells, colWidths, rightNumeric, isHeader: true));
-            WriteTableLine(BuildHorizontalRule(colWidths));
-            foreach (var line in formatted)
-                WriteTableLine(BuildDataRow(line, colWidths, rightNumeric, isHeader: false));
-
-            WriteTableLine(BuildHorizontalRule(colWidths));
-            if (truncated)
-                Console.WriteLine(FormattableString.Invariant($"{_prefix} (table truncated: showing first {opt.MaxRows} rows)"));
+            writeLine($"{prefix} (table: no rows)");
+            return;
         }
 
-        void WriteTableLine(string line) => Console.WriteLine($"{_prefix} {line}");
+        var props = ResolveProperties(typeof(T), columnPropertyOrder);
+        var headers = props.Select(p => NormalizeHeader(p.Name)).ToArray();
+        var formatted = FormatRows(rowList, props, opt);
+        var colWidths = ComputeColumnWidths(headers, formatted, opt);
+        TruncateFormattedCells(formatted, headers.Length, colWidths, opt);
+        TruncateHeaderCells(headers, colWidths, opt);
+        var rightNumeric = opt.RightAlignNumericColumns ? ComputeNumericColumns(formatted) : null;
+        WriteFormattedTable(prefix, headers, formatted, colWidths, rightNumeric, writeLine);
+        if (truncated)
+            writeLine(FormattableString.Invariant($"{prefix} (table truncated: showing first {opt.MaxRows} rows)"));
+    }
+
+    private static List<T> CollectRows<T>(IEnumerable<T> rows, TableOptions opt, out bool truncated)
+    {
+        var rowList = new List<T>(global::System.Math.Min(opt.MaxRows, 64));
+        truncated = false;
+        foreach (var row in rows)
+        {
+            if (row is null)
+                throw new ArgumentException("Row collection contains a null reference.", nameof(rows));
+
+            if (rowList.Count >= opt.MaxRows)
+            {
+                truncated = true;
+                break;
+            }
+
+            rowList.Add(row);
+        }
+
+        return rowList;
+    }
+
+    private static string[][] FormatRows<T>(IReadOnlyList<T> rowList, PropertyInfo[] props, TableOptions opt)
+    {
+        var formatted = new string[rowList.Count][];
+        for (var i = 0; i < rowList.Count; i++)
+        {
+            formatted[i] = new string[props.Length];
+            for (var j = 0; j < props.Length; j++)
+            {
+                var raw = FormatCellValue(props[j].GetValue(rowList[i]));
+                formatted[i][j] = PrepareCellText(raw, opt);
+            }
+        }
+
+        return formatted;
+    }
+
+    private static int[] ComputeColumnWidths(string[] headers, string[][] formatted, TableOptions opt)
+    {
+        var colWidths = new int[headers.Length];
+        for (var j = 0; j < headers.Length; j++)
+        {
+            var w = global::System.Math.Max(opt.MinCellWidth, global::System.Math.Min(opt.MaxCellWidth, headers[j].Length));
+            for (var i = 0; i < formatted.Length; i++)
+                w = global::System.Math.Max(w, global::System.Math.Min(opt.MaxCellWidth, formatted[i][j].Length));
+            colWidths[j] = global::System.Math.Min(opt.MaxCellWidth, global::System.Math.Max(opt.MinCellWidth, w));
+        }
+
+        return colWidths;
+    }
+
+    private static void TruncateFormattedCells(string[][] formatted, int columnCount, int[] colWidths, TableOptions opt)
+    {
+        for (var i = 0; i < formatted.Length; i++)
+        {
+            for (var j = 0; j < columnCount; j++)
+                formatted[i][j] = TruncateCell(formatted[i][j], colWidths[j], opt.Ellipsis);
+        }
+    }
+
+    private static void TruncateHeaderCells(string[] headers, int[] colWidths, TableOptions opt)
+    {
+        for (var j = 0; j < headers.Length; j++)
+            headers[j] = TruncateCell(headers[j], colWidths[j], opt.Ellipsis);
+    }
+
+    private static void WriteFormattedTable(
+        string prefix,
+        string[] headers,
+        string[][] formatted,
+        int[] colWidths,
+        bool[]? rightNumeric,
+        Action<string> writeLine)
+    {
+        void Emit(string line) => writeLine($"{prefix} {line}");
+        Emit(BuildHorizontalRule(colWidths));
+        Emit(BuildDataRow(headers, colWidths, rightNumeric, isHeader: true));
+        Emit(BuildHorizontalRule(colWidths));
+        foreach (var line in formatted)
+            Emit(BuildDataRow(line, colWidths, rightNumeric, isHeader: false));
+        Emit(BuildHorizontalRule(colWidths));
     }
 
     private static bool[]? ComputeNumericColumns(string[][] formatted)
@@ -139,6 +147,8 @@ public sealed partial class TestOutput
     private static PropertyInfo[] ResolveProperties(Type t, IReadOnlyList<string>? columnPropertyOrder)
     {
         var all = GetTableProperties(t);
+        if (all.Length == 0)
+            throw new InvalidOperationException($"Type {t.Name} has no public instance properties to use as columns.");
         if (columnPropertyOrder is null || columnPropertyOrder.Count == 0)
             return all;
 

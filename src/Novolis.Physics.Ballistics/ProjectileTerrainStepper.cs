@@ -39,36 +39,58 @@ public static class ProjectileTerrainStepper
             return true;
 
         if (dist > maxSweep)
-        {
-            var splits = (int)System.Math.Ceiling(dist / maxSweep);
-            var subDt = dt / splits;
-            for (var s = 0; s < splits; s++)
-            {
-                var subStart = state.Position;
-                var subCandidate = simulation.Step(state, subDt, environment);
-                var subDisp = subCandidate.Position - subStart;
+            return AdvanceSplitSteps(
+                ref state,
+                simulation,
+                environment,
+                collisionWorld,
+                terrain,
+                options,
+                rangeOrigin,
+                radius,
+                dist,
+                maxSweep,
+                out impact);
 
-                if (TryRangeOrGroundHit(terrain, subStart, subCandidate.Position, state.Velocity, state.TimeSeconds, subDt, rangeOrigin, radius, out impact))
-                    return true;
-
-                if (TryTerrainHit(terrain, collisionWorld, ref state, subDisp, subDt, maxSweep, radius, rangeOrigin, out impact))
-                    return true;
-
-                state = subCandidate;
-            }
-        }
-        else
-        {
-            if (TryTerrainHit(terrain, collisionWorld, ref state, displacement, dt, maxSweep, radius, rangeOrigin, out impact))
-                return true;
-
-            state = candidate;
-        }
-
-        if (TryFallbackContact(terrain, state, rangeOrigin, radius, out impact))
+        if (TryTerrainHit(terrain, collisionWorld, ref state, displacement, dt, maxSweep, radius, rangeOrigin, out impact))
             return true;
 
-        return false;
+        state = candidate;
+        return TryFallbackContact(terrain, state, rangeOrigin, radius, out impact);
+    }
+
+    private static bool AdvanceSplitSteps(
+        ref ProjectileState state,
+        ProjectileBallisticSimulation simulation,
+        ProjectileBallisticEnvironment environment,
+        BvhStaticWorld? collisionWorld,
+        IProjectileTerrainContact terrain,
+        in ProjectileTerrainStepOptions options,
+        Vector3 rangeOrigin,
+        float radius,
+        float dist,
+        float maxSweep,
+        out ProjectileTerrainImpact? impact)
+    {
+        impact = null;
+        var splits = (int)System.Math.Ceiling(dist / maxSweep);
+        var subDt = options.DtSeconds / splits;
+        for (var s = 0; s < splits; s++)
+        {
+            var subStart = state.Position;
+            var subCandidate = simulation.Step(state, subDt, environment);
+            var subDisp = subCandidate.Position - subStart;
+
+            if (TryRangeOrGroundHit(terrain, subStart, subCandidate.Position, state.Velocity, state.TimeSeconds, subDt, rangeOrigin, radius, out impact))
+                return true;
+
+            if (TryTerrainHit(terrain, collisionWorld, ref state, subDisp, subDt, maxSweep, radius, rangeOrigin, out impact))
+                return true;
+
+            state = subCandidate;
+        }
+
+        return TryFallbackContact(terrain, state, rangeOrigin, radius, out impact);
     }
 
     private static bool TryRangeOrGroundHit(
@@ -159,52 +181,85 @@ public static class ProjectileTerrainStepper
         while (traveled < travel - 1e-6f)
         {
             var chunkLen = MathF.Min(maxSweepMeters, travel - traveled);
-            var chunk = dir * chunkLen;
-            var segStart = startPos + dir * traveled;
-            var segEnd = segStart + chunk;
-
-            if (terrain.TrySegmentLeavesRange(segStart, segEnd, out var boundaryHit, out var boundaryFrac))
-            {
-                impact = CreateImpact(
-                    terrain.ProjectOntoSurface(boundaryHit),
+            if (TryTerrainChunkHit(
+                    terrain,
+                    collisionWorld,
+                    dir,
+                    chunkLen,
+                    startPos,
                     startVel,
-                    startTime + stepDt * (traveled + chunkLen * boundaryFrac) / travel,
+                    startTime,
+                    stepDt,
+                    travel,
+                    traveled,
+                    radius,
                     rangeOrigin,
-                    ProjectileTerrainImpactReason.BeyondRange);
+                    out impact))
                 return true;
-            }
-
-            if (terrain.TryHeightfieldContact(segEnd, radius))
-            {
-                impact = CreateImpact(
-                    segEnd,
-                    startVel,
-                    startTime + stepDt * (traveled + chunkLen) / travel,
-                    rangeOrigin,
-                    ProjectileTerrainImpactReason.Heightfield);
-                return true;
-            }
-
-            if (collisionWorld is not null)
-            {
-                var sphere = new Sphere(segStart, radius);
-                if (BallisticsQueries.SweepProjectileSphere(collisionWorld, in sphere, chunk, out var hit))
-                {
-                    var impactPos = SegmentImpactInterpolator.PositionAlongSegment(segStart, chunk, in hit);
-                    impact = CreateImpact(
-                        impactPos,
-                        startVel,
-                        startTime + stepDt * (traveled + chunkLen * (float)(hit.Distance / chunkLen)) / travel,
-                        rangeOrigin,
-                        ProjectileTerrainImpactReason.TerrainMesh);
-                    return true;
-                }
-            }
 
             traveled += chunkLen;
         }
 
         return false;
+    }
+
+    private static bool TryTerrainChunkHit(
+        IProjectileTerrainContact terrain,
+        BvhStaticWorld? collisionWorld,
+        Vector3 dir,
+        float chunkLen,
+        Vector3 startPos,
+        Vector3 startVel,
+        double startTime,
+        double stepDt,
+        float travel,
+        float traveled,
+        float radius,
+        Vector3 rangeOrigin,
+        out ProjectileTerrainImpact? impact)
+    {
+        impact = null;
+        var chunk = dir * chunkLen;
+        var segStart = startPos + dir * traveled;
+        var segEnd = segStart + chunk;
+
+        if (terrain.TrySegmentLeavesRange(segStart, segEnd, out var boundaryHit, out var boundaryFrac))
+        {
+            impact = CreateImpact(
+                terrain.ProjectOntoSurface(boundaryHit),
+                startVel,
+                startTime + stepDt * (traveled + chunkLen * boundaryFrac) / travel,
+                rangeOrigin,
+                ProjectileTerrainImpactReason.BeyondRange);
+            return true;
+        }
+
+        if (terrain.TryHeightfieldContact(segEnd, radius))
+        {
+            impact = CreateImpact(
+                segEnd,
+                startVel,
+                startTime + stepDt * (traveled + chunkLen) / travel,
+                rangeOrigin,
+                ProjectileTerrainImpactReason.Heightfield);
+            return true;
+        }
+
+        if (collisionWorld is null)
+            return false;
+
+        var sphere = new Sphere(segStart, radius);
+        if (!BallisticsQueries.SweepProjectileSphere(collisionWorld, in sphere, chunk, out var hit))
+            return false;
+
+        var impactPos = SegmentImpactInterpolator.PositionAlongSegment(segStart, chunk, in hit);
+        impact = CreateImpact(
+            impactPos,
+            startVel,
+            startTime + stepDt * (traveled + chunkLen * (float)(hit.Distance / chunkLen)) / travel,
+            rangeOrigin,
+            ProjectileTerrainImpactReason.TerrainMesh);
+        return true;
     }
 
     private static ProjectileTerrainImpact CreateImpact(

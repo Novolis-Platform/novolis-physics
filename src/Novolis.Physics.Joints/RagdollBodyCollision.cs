@@ -26,27 +26,48 @@ public static class RagdollBodyCollision
 
         var fixes = 0;
         for (var pass = 0; pass < iterations; pass++)
-        {
-            for (var i = 0; i < spheres.Count; i++)
-            {
-                for (var j = i + 1; j < spheres.Count; j++)
-                {
-                    if (ShouldSkipPair(i, j, skipPairs))
-                        continue;
+            fixes += ResolveOverlapPass(spheres, radius, separationScale, skipPairs);
 
-                    var a = spheres[i];
-                    var b = spheres[j];
-                    if (SphereOverlapResolution.Separate(
-                            ref a.Position,
-                            ref b.Position,
-                            radius,
-                            separationScale))
-                        fixes++;
-                }
+        return fixes;
+    }
+
+    private static int ResolveOverlapPass(
+        IList<SphereState> spheres,
+        float radius,
+        float separationScale,
+        ReadOnlySpan<(int A, int B)> skipPairs)
+    {
+        var fixes = 0;
+        for (var i = 0; i < spheres.Count; i++)
+        {
+            for (var j = i + 1; j < spheres.Count; j++)
+            {
+                if (ShouldSkipPair(i, j, skipPairs))
+                    continue;
+
+                fixes += TrySeparatePair(spheres, i, j, radius, separationScale);
             }
         }
 
         return fixes;
+    }
+
+    private static int TrySeparatePair(
+        IList<SphereState> spheres,
+        int i,
+        int j,
+        float radius,
+        float separationScale)
+    {
+        var a = spheres[i];
+        var b = spheres[j];
+        return SphereOverlapResolution.Separate(
+                ref a.Position,
+                ref b.Position,
+                radius,
+                separationScale)
+            ? 1
+            : 0;
     }
 
     /// <summary>Builds undirected sphere index pairs from distance joints (for skip lists).</summary>

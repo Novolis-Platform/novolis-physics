@@ -35,39 +35,72 @@ public static class DistanceJointSolver
         for (var iter = 0; iter < iterations; iter++)
         {
             foreach (var joint in joints)
-            {
-                if ((uint)joint.SphereA >= (uint)spheres.Count || (uint)joint.SphereB >= (uint)spheres.Count)
-                    continue;
-
-                var a = spheres[joint.SphereA];
-                var b = spheres[joint.SphereB];
-                var delta = b.Position - a.Position;
-                var distSq = delta.LengthSquared();
-                if (distSq < 1e-10f)
-                    continue;
-
-                var dist = MathF.Sqrt(distSq);
-                var error = dist - joint.RestLength;
-                if (MathF.Abs(error) <= positionSlop)
-                    continue;
-
-                var n = delta / dist;
-                var strength = System.Math.Clamp(joint.Stiffness, 0f, 1f);
-                if (!float.IsPositiveInfinity(strainCap))
-                {
-                    var maxError = joint.RestLength * strainCap;
-                    error = System.Math.Clamp(error, -maxError, maxError);
-                }
-
-                var correction = n * (error * 0.5f * strength);
-                a.Position += correction;
-                b.Position -= correction;
-                spheres[joint.SphereA] = a;
-                spheres[joint.SphereB] = b;
-                corrections++;
-            }
+                corrections += TryCorrectDistanceJoint(joint, spheres, positionSlop, strainCap);
         }
 
         return corrections;
+    }
+
+    private static int TryCorrectDistanceJoint(
+        DistanceJoint joint,
+        IList<SphereState> spheres,
+        float positionSlop,
+        float strainCap)
+    {
+        if ((uint)joint.SphereA >= (uint)spheres.Count || (uint)joint.SphereB >= (uint)spheres.Count)
+            return 0;
+
+        if (!TryComputeDistanceCorrection(joint, spheres, positionSlop, strainCap, out var correction))
+            return 0;
+
+        ApplyDistanceCorrection(spheres, joint.SphereA, joint.SphereB, correction);
+        return 1;
+    }
+
+    private static bool TryComputeDistanceCorrection(
+        DistanceJoint joint,
+        IList<SphereState> spheres,
+        float positionSlop,
+        float strainCap,
+        out Vector3 correction)
+    {
+        correction = default;
+        var delta = spheres[joint.SphereB].Position - spheres[joint.SphereA].Position;
+        var distSq = delta.LengthSquared();
+        if (distSq < 1e-10f)
+            return false;
+
+        var dist = MathF.Sqrt(distSq);
+        var error = ClampDistanceError(dist - joint.RestLength, joint, positionSlop, strainCap);
+        if (error is null)
+            return false;
+
+        var strength = System.Math.Clamp(joint.Stiffness, 0f, 1f);
+        correction = delta / dist * (error.Value * 0.5f * strength);
+        return true;
+    }
+
+    private static void ApplyDistanceCorrection(
+        IList<SphereState> spheres,
+        int sphereA,
+        int sphereB,
+        Vector3 correction)
+    {
+        spheres[sphereA].Position += correction;
+        spheres[sphereB].Position -= correction;
+    }
+
+    private static float? ClampDistanceError(float error, DistanceJoint joint, float positionSlop, float strainCap)
+    {
+        if (MathF.Abs(error) <= positionSlop)
+            return null;
+
+        if (!float.IsPositiveInfinity(strainCap))
+        {
+            var maxError = joint.RestLength * strainCap;
+            error = System.Math.Clamp(error, -maxError, maxError);
+        }
+
+        return error;
     }
 }

@@ -134,6 +134,18 @@ public static class RagdollHumanoidPreset
         var spawnHinges = new List<HingeLimit>();
         BuildLimits(spheres, spawnSwings, spawnHinges, spawnStiffness);
 
+        RunSpawnRelaxationPasses(joints, spheres, spawnSwings, spawnHinges);
+        simulator.DepenetrateSpawnedRange(spheres, 0, spheres.Count, clamp);
+        ResetSpawnVelocities(spheres);
+        simulator.ResetPileState();
+    }
+
+    private static void RunSpawnRelaxationPasses(
+        ReadOnlySpan<DistanceJoint> joints,
+        IList<SphereState> spheres,
+        List<SwingLimit> spawnSwings,
+        List<HingeLimit> spawnHinges)
+    {
         for (var i = 0; i < 32; i++)
         {
             DistanceJointSolver.Solve(joints, spheres, 10);
@@ -143,16 +155,15 @@ public static class RagdollHumanoidPreset
                 spheres,
                 2);
         }
+    }
 
-        simulator.DepenetrateSpawnedRange(spheres, 0, spheres.Count, clamp);
-
+    private static void ResetSpawnVelocities(IList<SphereState> spheres)
+    {
         foreach (var sphere in spheres)
         {
             sphere.Velocity = Vector3.Zero;
             sphere.IsSleeping = false;
         }
-
-        simulator.ResetPileState();
     }
 
     private static void AddSphere(IList<SphereState> spheres, Vector3 position) =>

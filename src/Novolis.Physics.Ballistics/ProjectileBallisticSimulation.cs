@@ -27,33 +27,45 @@ public sealed class ProjectileBallisticSimulation
     public ProjectileState Step(ProjectileState state, double dtSeconds, ProjectileBallisticEnvironment environment)
     {
         var gravity = new Vector3(0f, (float)(-state.MassKg * environment.GravityMetersPerSecondSquared), 0f);
-        var extra = Vector3.Zero;
-        if (_dragProfile is { } profile && environment.AirDensityKgPerM3 > 1e-30)
-        {
-            var vRel = state.Velocity - environment.WindMetersPerSecond;
-            var speed = vRel.Length();
-            if (speed > 1e-9)
-            {
-                var cd = profile.DragCoefficient;
-                if (_machDrag is not null && environment.TemperatureKelvin > 1.0)
-                {
-                    var sound = StandardAtmosphere.SpeedOfSound(environment.TemperatureKelvin);
-                    if (sound > 1.0)
-                        cd = _machDrag.Evaluate(speed / sound);
-                }
-
-                var q = 0.5 * environment.AirDensityKgPerM3 * cd * profile.ReferenceAreaM2 * speed * speed;
-                extra = (vRel / speed).Multiply(-q);
-            }
-        }
-
-        if (!double.IsNaN(environment.LatitudeDegrees))
-        {
-            var accel = CoriolisAcceleration.EastUpNorth(environment.LatitudeDegrees, state.Velocity);
-            extra += accel.Multiply(state.MassKg);
-        }
-
+        var extra = ComputeDragForce(state, environment) + ComputeCoriolisForce(state, environment);
         var next = _integrator.Step(state, new ForceSample(gravity + extra, Vector3.Zero), dtSeconds);
         return next with { TimeSeconds = state.TimeSeconds + dtSeconds };
+    }
+
+    private Vector3 ComputeDragForce(ProjectileState state, ProjectileBallisticEnvironment environment)
+    {
+        if (_dragProfile is not { } profile || environment.AirDensityKgPerM3 <= 1e-30)
+            return Vector3.Zero;
+
+        var vRel = state.Velocity - environment.WindMetersPerSecond;
+        var speed = vRel.Length();
+        if (speed <= 1e-9)
+            return Vector3.Zero;
+
+        var cd = ResolveDragCoefficient(profile, speed, environment);
+        var q = 0.5 * environment.AirDensityKgPerM3 * cd * profile.ReferenceAreaM2 * speed * speed;
+        return (vRel / speed).Multiply(-q);
+    }
+
+    private double ResolveDragCoefficient(ProjectileProfile profile, float speed, ProjectileBallisticEnvironment environment)
+    {
+        var cd = profile.DragCoefficient;
+        if (_machDrag is null || environment.TemperatureKelvin <= 1.0)
+            return cd;
+
+        var sound = StandardAtmosphere.SpeedOfSound(environment.TemperatureKelvin);
+        if (sound <= 1.0)
+            return cd;
+
+        return _machDrag.Evaluate(speed / sound);
+    }
+
+    private static Vector3 ComputeCoriolisForce(ProjectileState state, ProjectileBallisticEnvironment environment)
+    {
+        if (double.IsNaN(environment.LatitudeDegrees))
+            return Vector3.Zero;
+
+        var accel = CoriolisAcceleration.EastUpNorth(environment.LatitudeDegrees, state.Velocity);
+        return accel.Multiply(state.MassKg);
     }
 }

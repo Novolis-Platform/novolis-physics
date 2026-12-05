@@ -139,51 +139,86 @@ public sealed class BallisticTrajectoryRunner
         if (dtSeconds <= 0)
             dtSeconds = 1.0 / 30.0;
 
-        var points = new List<Vector3>(System.Math.Min(System.Math.Max(64, maxPoints), 8_192)) { start.Position };
-        var state = start;
-        var finished = false;
-
-        // Soft cap for the drawn polyline; keep integrating past it until ground/edge so MPI is real.
         var drawCap = System.Math.Max(8, maxPoints);
         var hardSteps = System.Math.Max(drawCap * 4, (int)System.Math.Ceiling(maxTimeSeconds / dtSeconds) + 8);
-
-        for (var step = 0; step < hardSteps; step++)
-        {
-            var prev = state.Position;
-            state = simulation.Step(state, dtSeconds, environment);
-            var p = state.Position;
-
-            if (terrain.TrySegmentLeavesRange(prev, p, out var boundaryHit, out _))
-            {
-                points.Add(terrain.ProjectOntoSurface(boundaryHit));
-                finished = true;
-                break;
-            }
-
-            if (!terrain.IsInside(p.X, p.Z))
-            {
-                points.Add(terrain.ProjectOntoSurface(p));
-                finished = true;
-                break;
-            }
-
-            if (terrain.TryHeightfieldContact(p, 0.08f))
-            {
-                points.Add(p);
-                finished = true;
-                break;
-            }
-
-            if (points.Count < drawCap)
-                points.Add(p);
-            else if (step % 3 == 0)
-                points[^1] = p; // keep the tip advancing after the draw cap
-        }
+        var points = new List<Vector3>(System.Math.Min(System.Math.Max(64, maxPoints), 8_192)) { start.Position };
+        var state = start;
+        var finished = IntegratePreviewPoints(
+            simulation,
+            environment,
+            terrain,
+            dtSeconds,
+            hardSteps,
+            drawCap,
+            ref state,
+            points,
+            out finished);
 
         if (!finished && points.Count >= 1)
             points[^1] = terrain.ProjectOntoSurface(state.Position);
 
         return points;
+    }
+
+    private static bool IntegratePreviewPoints(
+        ProjectileBallisticSimulation simulation,
+        ProjectileBallisticEnvironment environment,
+        IProjectileTerrainContact terrain,
+        double dtSeconds,
+        int hardSteps,
+        int drawCap,
+        ref ProjectileState state,
+        List<Vector3> points,
+        out bool finished)
+    {
+        finished = false;
+        for (var step = 0; step < hardSteps; step++)
+        {
+            var prev = state.Position;
+            state = simulation.Step(state, dtSeconds, environment);
+            if (TryFinishPreviewAt(state.Position, prev, terrain, points))
+            {
+                finished = true;
+                break;
+            }
+
+            AppendPreviewPoint(points, state.Position, drawCap, step);
+        }
+
+        return finished;
+    }
+
+    private static bool TryFinishPreviewAt(
+        Vector3 position,
+        Vector3 previous,
+        IProjectileTerrainContact terrain,
+        List<Vector3> points)
+    {
+        if (terrain.TrySegmentLeavesRange(previous, position, out var boundaryHit, out _))
+        {
+            points.Add(terrain.ProjectOntoSurface(boundaryHit));
+            return true;
+        }
+
+        if (!terrain.IsInside(position.X, position.Z))
+        {
+            points.Add(terrain.ProjectOntoSurface(position));
+            return true;
+        }
+
+        if (!terrain.TryHeightfieldContact(position, 0.08f))
+            return false;
+
+        points.Add(position);
+        return true;
+    }
+
+    private static void AppendPreviewPoint(List<Vector3> points, Vector3 position, int drawCap, int step)
+    {
+        if (points.Count < drawCap)
+            points.Add(position);
+        else if (step % 3 == 0)
+            points[^1] = position;
     }
 
     private void TryAddTrail(Vector3 point)

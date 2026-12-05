@@ -79,18 +79,10 @@ public sealed class LeapfrogCentralBodySoA
         ref var vz = ref _vz[i];
 
         var a0 = OrbitalMath.CentralAcceleration(new Vector3((float)px, (float)py, (float)pz), _mu);
-        vx += 0.5 * a0.X * dt;
-        vy += 0.5 * a0.Y * dt;
-        vz += 0.5 * a0.Z * dt;
-
-        px += vx * dt;
-        py += vy * dt;
-        pz += vz * dt;
-
+        LeapfrogHalfKick(ref vx, ref vy, ref vz, a0.X, a0.Y, a0.Z, dt);
+        LeapfrogDrift(ref px, ref py, ref pz, vx, vy, vz, dt);
         var a1 = OrbitalMath.CentralAcceleration(new Vector3((float)px, (float)py, (float)pz), _mu);
-        vx += 0.5 * a1.X * dt;
-        vy += 0.5 * a1.Y * dt;
-        vz += 0.5 * a1.Z * dt;
+        LeapfrogHalfKick(ref vx, ref vy, ref vz, a1.X, a1.Y, a1.Z, dt);
     }
 
     private void StepVectorized(int i, double dt)
@@ -103,18 +95,38 @@ public sealed class LeapfrogCentralBodySoA
         ref var vz = ref _vz[i];
 
         CentralAccelerationVectorizedLanes(px, py, pz, _mu, out var ax0, out var ay0, out var az0);
-        vx += 0.5 * ax0 * dt;
-        vy += 0.5 * ay0 * dt;
-        vz += 0.5 * az0 * dt;
+        LeapfrogHalfKick(ref vx, ref vy, ref vz, ax0, ay0, az0, dt);
+        LeapfrogDrift(ref px, ref py, ref pz, vx, vy, vz, dt);
+        CentralAccelerationVectorizedLanes(px, py, pz, _mu, out var ax1, out var ay1, out var az1);
+        LeapfrogHalfKick(ref vx, ref vy, ref vz, ax1, ay1, az1, dt);
+    }
 
+    private static void LeapfrogHalfKick(
+        ref double vx,
+        ref double vy,
+        ref double vz,
+        double ax,
+        double ay,
+        double az,
+        double dt)
+    {
+        vx += 0.5 * ax * dt;
+        vy += 0.5 * ay * dt;
+        vz += 0.5 * az * dt;
+    }
+
+    private static void LeapfrogDrift(
+        ref double px,
+        ref double py,
+        ref double pz,
+        double vx,
+        double vy,
+        double vz,
+        double dt)
+    {
         px += vx * dt;
         py += vy * dt;
         pz += vz * dt;
-
-        CentralAccelerationVectorizedLanes(px, py, pz, _mu, out var ax1, out var ay1, out var az1);
-        vx += 0.5 * ax1 * dt;
-        vy += 0.5 * ay1 * dt;
-        vz += 0.5 * az1 * dt;
     }
 
     /// <summary>First three lanes are x,y,z; remaining lanes zero so <see cref="Vector{T}.Count"/> is satisfied.</summary>

@@ -105,11 +105,26 @@ public sealed class ClothSheetSimulator
             return;
         }
 
+        PrepareStep(spheres, deltaSeconds);
+        var corrections = RunConstraintBlock(spheres);
+        _sphereSimulator.Step(staticWorld, spheres, interior, deltaSeconds);
+        corrections += RunConstraintBlock(spheres);
+        corrections += EnforceStretchLimit(spheres);
+        ApplyPins(spheres);
+
+        LastStats = _sphereSimulator.LastStats;
+        LastJointCorrections = corrections;
+    }
+
+    private void PrepareStep(IList<SphereState> spheres, float deltaSeconds)
+    {
         ApplyPins(spheres);
         ApplyWind(spheres, deltaSeconds);
         WakeFreeParticles(spheres);
+    }
 
-        // Pre-stabilize before integration so gravity cannot accumulate unbound stretch.
+    private int RunConstraintBlock(IList<SphereState> spheres)
+    {
         var corrections = 0;
         for (var pass = 0; pass < ConstraintPasses; pass++)
         {
@@ -118,21 +133,7 @@ public sealed class ClothSheetSimulator
             ApplyPins(spheres);
         }
 
-        _sphereSimulator.Step(staticWorld, spheres, interior, deltaSeconds);
-
-        for (var pass = 0; pass < ConstraintPasses; pass++)
-        {
-            corrections += SolveJoints(spheres);
-            corrections += EnforceStretchLimit(spheres);
-            ApplyPins(spheres);
-        }
-
-        // Final hard clamp so reported lengths respect MaxStretchRatio.
-        corrections += EnforceStretchLimit(spheres);
-        ApplyPins(spheres);
-
-        LastStats = _sphereSimulator.LastStats;
-        LastJointCorrections = corrections;
+        return corrections;
     }
 
     private void ApplyPins(IList<SphereState> spheres) =>
@@ -173,41 +174,7 @@ public sealed class ClothSheetSimulator
         {
             var iterFixes = 0;
             foreach (var joint in _joints)
-            {
-                if ((uint)joint.SphereA >= (uint)spheres.Count || (uint)joint.SphereB >= (uint)spheres.Count)
-                    continue;
-
-                var pinA = IsPinned(joint.SphereA);
-                var pinB = IsPinned(joint.SphereB);
-                if (pinA && pinB)
-                    continue;
-
-                var a = spheres[joint.SphereA];
-                var b = spheres[joint.SphereB];
-                var delta = b.Position - a.Position;
-                var distSq = delta.LengthSquared();
-                if (distSq < 1e-10f)
-                    continue;
-
-                var dist = MathF.Sqrt(distSq);
-                var maxLen = joint.RestLength * MaxStretchRatio;
-                if (dist <= maxLen)
-                    continue;
-
-                var n = delta / dist;
-                var excess = dist - maxLen;
-                if (pinA)
-                    b.Position -= n * excess;
-                else if (pinB)
-                    a.Position += n * excess;
-                else
-                {
-                    a.Position += n * (excess * 0.5f);
-                    b.Position -= n * (excess * 0.5f);
-                }
-
-                iterFixes++;
-            }
+                iterFixes += TryClampJointStretch(spheres, joint);
 
             fixes += iterFixes;
             if (iterFixes == 0)
@@ -215,6 +182,69 @@ public sealed class ClothSheetSimulator
         }
 
         return fixes;
+    }
+
+    private int TryClampJointStretch(IList<SphereState> spheres, DistanceJoint joint)
+    {
+        if ((uint)joint.SphereA >= (uint)spheres.Count || (uint)joint.SphereB >= (uint)spheres.Count)
+            return 0;
+
+        var pinA = IsPinned(joint.SphereA);
+        var pinB = IsPinned(joint.SphereB);
+        if (pinA && pinB)
+            return 0;
+
+        if (!TryGetStretchCorrection(spheres, joint, pinA, pinB, out var normal, out var excess))
+            return 0;
+
+        ApplyStretchCorrection(spheres, joint.SphereA, joint.SphereB, normal, excess, pinA, pinB);
+        return 1;
+    }
+
+    private bool TryGetStretchCorrection(
+        IList<SphereState> spheres,
+        DistanceJoint joint,
+        bool pinA,
+        bool pinB,
+        out Vector3 normal,
+        out float excess)
+    {
+        normal = default;
+        excess = 0f;
+        var delta = spheres[joint.SphereB].Position - spheres[joint.SphereA].Position;
+        var distSq = delta.LengthSquared();
+        if (distSq < 1e-10f)
+            return false;
+
+        var dist = MathF.Sqrt(distSq);
+        var maxLen = joint.RestLength * MaxStretchRatio;
+        if (dist <= maxLen)
+            return false;
+
+        normal = delta / dist;
+        excess = dist - maxLen;
+        return true;
+    }
+
+    private static void ApplyStretchCorrection(
+        IList<SphereState> spheres,
+        int sphereA,
+        int sphereB,
+        Vector3 normal,
+        float excess,
+        bool pinA,
+        bool pinB)
+    {
+        if (pinA)
+            spheres[sphereB].Position -= normal * excess;
+        else if (pinB)
+            spheres[sphereA].Position += normal * excess;
+        else
+        {
+            var half = normal * (excess * 0.5f);
+            spheres[sphereA].Position += half;
+            spheres[sphereB].Position -= half;
+        }
     }
 
     private void ApplyWind(IList<SphereState> spheres, float deltaSeconds)
