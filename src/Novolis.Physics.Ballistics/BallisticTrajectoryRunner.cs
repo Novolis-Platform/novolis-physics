@@ -151,8 +151,7 @@ public sealed class BallisticTrajectoryRunner
             hardSteps,
             drawCap,
             ref state,
-            points,
-            out finished);
+            points);
 
         if (!finished && points.Count >= 1)
             points[^1] = terrain.ProjectOntoSurface(state.Position);
@@ -168,24 +167,19 @@ public sealed class BallisticTrajectoryRunner
         int hardSteps,
         int drawCap,
         ref ProjectileState state,
-        List<Vector3> points,
-        out bool finished)
+        List<Vector3> points)
     {
-        finished = false;
         for (var step = 0; step < hardSteps; step++)
         {
             var prev = state.Position;
             state = simulation.Step(state, dtSeconds, environment);
             if (TryFinishPreviewAt(state.Position, prev, terrain, points))
-            {
-                finished = true;
-                break;
-            }
+                return true;
 
             AppendPreviewPoint(points, state.Position, drawCap, step);
         }
 
-        return finished;
+        return false;
     }
 
     private static bool TryFinishPreviewAt(
